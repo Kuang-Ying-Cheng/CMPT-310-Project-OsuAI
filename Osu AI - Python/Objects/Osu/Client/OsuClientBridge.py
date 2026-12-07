@@ -22,15 +22,22 @@ class C_OsuClientBridge:
 		self._sock = socket.create_connection( (self.host, self.port) )
 		self._sock.setsockopt( socket.IPPROTO_TCP, socket.TCP_NODELAY, 1 )
 
-	def recv_observation( self ) -> tuple[ dict, np.ndarray | None ]:
-		header             = self._recv_exact( 8 )
+	def recv_observation( self ) -> tuple[ dict | None, np.ndarray | None ]:
+		header = self._recv_exact( 8 )
+		if header is None: return None, None
+
 		json_len, img_len  = struct.unpack( '<II', header )
-		state              = json.loads( self._recv_exact( json_len ).decode( 'utf-8' ) )
+		raw_json           = self._recv_exact( json_len )
+		if raw_json is None: return None, None
+
+		state                    = json.loads( raw_json.decode( 'utf-8' ) )
 		image: np.ndarray | None = None
 
 		if img_len > 0:
+			raw_img = self._recv_exact( img_len )
+			if raw_img is None: return None, None
 			w, h  = state[ 'image_width' ], state[ 'image_height' ]
-			rgba  = np.frombuffer( self._recv_exact( img_len ), dtype = np.uint8 ).reshape( (h, w, 4) )
+			rgba  = np.frombuffer( raw_img, dtype = np.uint8 ).reshape( (h, w, 4) )
 			image = cv2.cvtColor( rgba, cv2.COLOR_RGBA2BGR )
 
 		return state, image
@@ -73,13 +80,13 @@ class C_OsuClientBridge:
 		data = json.dumps( payload ).encode( 'utf-8' )
 		self._sock.sendall( struct.pack( '<I', len( data ) ) + data )
 
-	def _recv_exact( self, n: int ) -> bytes:
+	def _recv_exact( self, n: int ) -> bytes | None:
 		buf = bytearray( n )
 		mv  = memoryview( buf )
 		pos = 0
 		while pos < n:
 			r = self._sock.recv_into( mv[ pos: ] )
-			if r == 0: break
+			if r == 0: return None
 			pos += r
 		return bytes( buf )
 

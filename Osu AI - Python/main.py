@@ -5,18 +5,6 @@ import random
 
 from Objects import *
 
-osu_resource_path       = Path( r'./Resources/Osu' )
-exported_gameplay_path  = osu_resource_path / 'Gameplay/Exported'
-inspected_gameplay_path = osu_resource_path / 'Gameplay/Inspected'
-predicted_gameplay_path = osu_resource_path / 'Gameplay/Predicted'
-
-yolo_project_name  = 'Default'
-yolo_resource_path = Path( r'./Resources/YOLO' )
-yolo_model_path    = yolo_resource_path / 'Models'
-yolo_dataset_path  = yolo_resource_path / 'Datasets' / yolo_project_name
-yolo_train_path    = yolo_resource_path / 'Training'
-yolo_project_path  = yolo_train_path / yolo_project_name
-
 
 def video_inspect( target, manual_inspect = True, export_file = False ):
 	video_path = exported_gameplay_path / target
@@ -55,7 +43,7 @@ def data_labeling( frame_stride = 10, gameplay_count = 99999, remove_old = True 
 	yaml_path = exporter.write_yaml()
 
 
-def train( epochs = 50, remove_old = True ):
+def train( epochs: int, remove_old = True ):
 	from ultralytics import YOLO
 
 	if remove_old and yolo_project_path.is_dir():
@@ -102,7 +90,7 @@ def model_inspect( target, manual_inspect = True, export_file = False ):
 		if export_file: inspector.export_video( out_path )
 
 
-def state_tracker_test( target ):
+def state_tracker_test( target, print_interval = 10 ):
 	predictor = C_YoloPredictor( yolo_project_path / 'weights/best.pt', imgsz = 640, conf = 0.5 )
 	with C_ExportedGameplay( exported_gameplay_path / target ) as gameplay:
 		tracker = C_GameplayTracker( playfield_rect = gameplay.c_state[ 0 ].c_playfield.rect_screen )
@@ -114,7 +102,7 @@ def state_tracker_test( target ):
 			focus = tracker.update( pred, dt_ms, button_held = held )
 			obs   = tracker.to_osurl_obs( normalized = True )  # 直接喂给 osuRL PPO: model.predict( obs )
 
-			if focus is not None and idx % 30 == 0:
+			if focus is not None and idx % print_interval == 0:
 				print( f'Frame {idx} | Preempt={tracker.estimated_preempt_ms:.0f}ms | Focus={focus.kind}#{focus.track_id} t_rem={obs[ 3 ] * 1000:.0f}ms' )
 
 
@@ -136,6 +124,7 @@ def gameplay_test( model: str | None, use_vision: bool, port: int, print_interva
 		try:
 			while True:
 				state, image = bridge.recv_observation()
+				if state is None: break
 				if state[ 'done' ]:
 					sc = state[ 'score' ]
 					print( f"Finished! Score={sc[ 'total_score' ]} Acc={sc[ 'accuracy' ] * 100:.2f}% MaxCombo={sc[ 'max_combo' ]}" )
@@ -177,17 +166,32 @@ def gameplay_test( model: str | None, use_vision: bool, port: int, print_interva
 
 
 if __name__ == '__main__':
+	osu_resource_path       = Path( r'./Resources/Osu' )
+	exported_gameplay_path  = osu_resource_path / 'Gameplay/Exported'
+	inspected_gameplay_path = osu_resource_path / 'Gameplay/Inspected'
+	predicted_gameplay_path = osu_resource_path / 'Gameplay/Predicted'
+	aiplayer_gameplay_path = osu_resource_path / 'Gameplay/AI Player'
+
+	yolo_project_name  = '2026.12.6'
+	yolo_resource_path = Path( r'./Resources/YOLO' )
+	yolo_model_path    = yolo_resource_path / 'Models'
+	yolo_dataset_path  = yolo_resource_path / 'Datasets' / yolo_project_name
+	yolo_train_path    = yolo_resource_path / 'Training'
+	yolo_project_path  = yolo_train_path / yolo_project_name
+
 	inspect_mode   = False
 	inspect_target = r"Border Line/[Border Line] [Easy] [Autoplay].mp4"
 	port           = 8765
 	print_interval = 10
+	player_model   = r'../osuRL-main/runs/bladee_path_tracking_v1/model.zip'
+	vision_mode    = True
 
 	# video_inspect( target = inspect_target, manual_inspect = inspect_mode, export_file = not inspect_mode )
 	# data_labeling( frame_stride = 10, gameplay_count = 100 )
-	# train( epochs = 50 )
+	# train( epochs = 100 )
 	# model_inspect( target = inspect_target, manual_inspect = inspect_mode, export_file = not inspect_mode )
-	# state_tracker_test( target = inspect_target )
-	# gameplay_test( model = None, use_vision = True, port = port, print_interval = print_interval )
-	gameplay_test( model = r'../osuRL-main/runs/bladee_path_tracking_v1/model.zip', use_vision = False, port = port, print_interval = print_interval )
+	# state_tracker_test( target = inspect_target, print_interval = print_interval )
+	# gameplay_test( model = None, use_vision = vision_mode, port = port, print_interval = print_interval )
+	gameplay_test( model = player_model, use_vision = vision_mode, port = port, print_interval = print_interval )
 
 	exit()
