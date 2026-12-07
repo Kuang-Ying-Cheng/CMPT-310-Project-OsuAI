@@ -97,26 +97,26 @@ class C_GameplayTracker:
 		if self._radius_samples:
 			self.circle_radius_px = float( np.median( self._radius_samples ) )
 
-		# 1. 同时匹配滑条头/尾，自动修正关键点翻转并锚定高精度圆心
-		slider_head_circle_ids, slider_head_map = self._match_slider_head_circles( pred.circles, pred.sliders )
+		# 1. 若上一帧触发新鲜按下，优先消费当前最早到点的焦点（防叠音互吞与重按失败）
+		if self.button_held and not prev_held:
+			self._consume_click()
 
-		# 2. 更新/新建滑条（含按下上升沿提前确认 head_hit + 滑条球续命）
-		self._update_sliders( pred, dt_ms, prev_held, slider_head_map )
+		# 2. 以收缩圈为主导，在三维 (x, y, expected_scale) 空间建轨与更新
+		self._update_from_approach_circles( pred )
 
-		# 3. 更新/新建独立圆圈
-		standalone_circles = [ c for i, c in enumerate( pred.circles ) if i not in slider_head_circle_ids ]
-		self._update_circles( standalone_circles )
+		# 3. 用 pred_circle 精修最上层可见圆圈圆心，并在无缩圈时兜底建轨
+		self._refine_with_circles( pred.circles )
 
-		# 4. 更新/新建转盘
+		# 4. 更新滑条（新滑条只认领同位最晚/最大半径轨迹）、关联折返箭头与滑条球
+		self._update_sliders( pred, dt_ms )
+
+		# 5. 更新转盘
 		self._update_spinner( pred, prev_cursor, prev_held )
 
-		# 5. 匹配收缩圈（边缘裁切友好）并在线更新 shrink_rate / start_time
-		self._update_approach_circles( pred )
-
-		# 6. 清理超期未见目标
+		# 6. 清理过期轨迹（临近到点已锁定的圆圈按 start_time 倒计时保活）
 		self._prune_expired()
 
-		# 7. 选择当前焦点目标
+		# 7. 选择焦点
 		self.focus = self._select_focus()
 		return self.focus
 
@@ -174,70 +174,195 @@ class C_GameplayTracker:
 		self._next_track_id += 1
 		return tid
 
-	def _match_slider_head_circles(
+	def _unhit_tracks( self ) -> list[ C_TrackedElement ]:
+		return [ *self.circles, *(s for s in self.sliders if not s.head_hit) ]
+
+	def _consume_click( self ):
+		unhit = self._unhit_tracks()
+		if not unhit: return
+
+		hit_r    = self.circle_radius_logic * 1.2
+		eligible = [
+			o for o in unhit
+			if math.hypot( self.cursor_logic[ 0 ] - o.x, self.cursor_logic[ 1 ] - o.y ) <= hit_r
+			and o.start_time - self.current_time <= 180.0
+		]
+		if not eligible: return
+
+		earliest = min( eligible, key = lambda o: o.start_time )
+		if isinstance( earliest, C_TrackedCircle ):
+			self.circles.remove( earliest )
+		elif isinstance( earliest, C_TrackedSlider ):
+			earliest.mark_head_hit( self.current_time )
+
+	def _reconstruct_approach_circle(
 		self,
+		ac: C_PredApproachCircle,
 		pred_circles: list[ C_PredCircle ],
-		pred_sliders: list[ C_PredSlider ],
-	) -> tuple[ set[ int ], dict[ int, tuple[ int, bool ] ] ]:
-		matched_circles: set[ int ]               = set()
-		slider_map: dict[ int, tuple[ int, bool ] ] = { }
-		thresh                                    = self.circle_radius_px * 0.85
+		width: float,
+		height: float,
+	) -> tuple[ tuple[ float, float ], float ]:
+		x1, y1, x2, y2 = ac.screen_box
+		margin         = 3.0
+		clip_l         = x1 <= margin
+		clip_r         = x2 >= width - margin
+		clip_t         = y1 <= margin
+		clip_b         = y2 >= height - margin
 
-		for si, slider in enumerate( pred_sliders ):
-			if len( slider.keypoints ) < 2: continue
-			hx, hy    = slider.head_pos
-			tx, ty    = slider.tail_pos
-			best_idx  = -1
-			best_flip = False
-			best_dist = thresh
+		# 单轴或未裁切：直接精确反推圆心与半径
+		if not clip_l and not clip_r:
+			r  = (x2 - x1) * 0.5
+			cx = (x1 + x2) * 0.5
+			if clip_t and not clip_b:   cy = y2 - r
+			elif clip_b and not clip_t: cy = y1 + r
+			else:
+				cy = (y1 + y2) * 0.5
+				r  = max( x2 - x1, y2 - y1 ) * 0.5
+			return self.to_logic( (cx, cy) ), max( 1.0, r / self.circle_radius_px )
 
-			for ci, circle in enumerate( pred_circles ):
-				if ci in matched_circles: continue
-				dh = math.hypot( circle.screen_center_x - hx, circle.screen_center_y - hy )
-				dt = math.hypot( circle.screen_center_x - tx, circle.screen_center_y - ty )
-				if dh <= best_dist:
-					best_dist = dh
-					best_idx  = ci
-					best_flip = False
-				if dt < best_dist:
-					best_dist = dt
-					best_idx  = ci
-					best_flip = True
+		if not clip_t and not clip_b:
+			r  = (y2 - y1) * 0.5
+			cy = (y1 + y2) * 0.5
+			cx = (x2 - r) if clip_l else (x1 + r)
+			return self.to_logic( (cx, cy) ), max( 1.0, r / self.circle_radius_px )
 
-			if best_idx >= 0:
-				matched_circles.add( best_idx )
-				slider_map[ si ] = (best_idx, best_flip)
+		# 角落双边裁切：优先借内部同心 pred_circle 的圆心与未裁切边求精确半径
+		best_c: C_PredCircle | None = None
+		best_err                    = self.circle_radius_px * 0.5
+		best_r                      = ac.radius
 
-		return matched_circles, slider_map
+		for c in pred_circles:
+			px, py = c.screen_center_position
+			if not (x1 <= px <= x2 and y1 <= py <= y2): continue
+			dists = [ ]
+			if not clip_l: dists.append( px - x1 )
+			if not clip_r: dists.append( x2 - px )
+			if not clip_t: dists.append( py - y1 )
+			if not clip_b: dists.append( y2 - py )
+			if not dists: continue
+			est_r = float( np.mean( dists ) )
+			err   = max( abs( d - est_r ) for d in dists ) if len( dists ) >= 2 else 0.0
+			if err <= best_err:
+				best_err = err
+				best_c   = c
+				best_r   = est_r
 
-	def _update_sliders(
-		self,
-		pred: C_PredictedFrame,
-		dt_ms: float,
-		prev_held: bool,
-		slider_head_map: dict[ int, tuple[ int, bool ] ],
-	):
+		if best_c is not None:
+			return self.to_logic( best_c.screen_center_position ), max( 1.0, best_r / self.circle_radius_px )
+
+		r  = ac.radius
+		cx = (x2 - r) if clip_l else (x1 + r)
+		cy = (y2 - r) if clip_t else (y1 + r)
+		return self.to_logic( (cx, cy) ), max( 1.0, r / self.circle_radius_px )
+
+	def _update_from_approach_circles( self, pred: C_PredictedFrame ):
+		if not pred.approach_circles: return
+
+		w, h       = float( pred.image_width ), float( pred.image_height )
+		parsed     = [ self._reconstruct_approach_circle( ac, pred.circles, w, h ) for ac in pred.approach_circles ]
+		candidates = self._unhit_tracks()
+		pos_thresh = self.circle_radius_logic * 0.85
+
+		# 三维 (x, y, expected_scale) 贪心匹配，天然分离同位叠音
+		pairs: list[ tuple[ float, int, int ] ] = [ ]
+		for ai, ((lx, ly), scale) in enumerate( parsed ):
+			for ci, tr in enumerate( candidates ):
+				pos_dist = math.hypot( lx - tr.x, ly - tr.y )
+				if pos_dist > pos_thresh: continue
+				if tr.approach_scale is not None and scale > tr.approach_scale + 0.25: continue
+
+				exp_scale = tr.predict_approach_scale( self.current_time, self.shrink_rate )
+				scale_err = abs( scale - exp_scale )
+				if scale_err > 0.55: continue
+
+				cost = (pos_dist / self.circle_radius_logic) + scale_err * 2.5
+				pairs.append( (cost, ai, ci) )
+
+		pairs.sort( key = lambda item: item[ 0 ] )
+		used_ac: set[ int ]  = set()
+		used_tr: set[ int ]  = set()
+		rate_updated         = False
+
+		for _, ai, ci in pairs:
+			if ai in used_ac or ci in used_tr: continue
+			used_ac.add( ai )
+			used_tr.add( ci )
+
+			(lx, ly), scale    = parsed[ ai ]
+			tr                 = candidates[ ci ]
+			tr.x               = tr.x * 0.7 + lx * 0.3
+			tr.y               = tr.y * 0.7 + ly * 0.3
+			tr.last_seen_frame = self.frame_index
+			tr.add_approach_sample( self.current_time, scale, self.shrink_rate )
+
+			fitted = tr.fit_shrink_rate()
+			if fitted is not None:
+				self._shrink_rates.append( fitted )
+				self.shrink_rate = float( np.median( self._shrink_rates ) )
+				rate_updated     = True
+
+		# 未匹配的新收缩圈：直接建新轨（即便同坐标已有更早的叠音圈）
+		for ai, ((lx, ly), scale) in enumerate( parsed ):
+			if ai in used_ac or scale < 1.15: continue
+			tr = C_TrackedCircle( self._new_id(), lx, ly, self.current_time, self.frame_index )
+			tr.add_approach_sample( self.current_time, scale, self.shrink_rate )
+			self.circles.append( tr )
+
+		if rate_updated:
+			for tr in self._unhit_tracks():
+				tr.recompute_start_time( self.shrink_rate )
+
+	def _refine_with_circles( self, pred_circles: list[ C_PredCircle ] ):
+		thresh = self.circle_radius_logic * 0.8
+
+		for p_circle in pred_circles:
+			cx, cy = self.to_logic( p_circle.screen_center_position )
+			near   = [ o for o in self._unhit_tracks() if math.hypot( cx - o.x, cy - o.y ) <= thresh ]
+
+			if near:
+				# 最早到点的物件画在最上层，用高精度 pred_circle 精修其圆心
+				top_obj                 = min( near, key = lambda o: o.start_time )
+				top_obj.x               = top_obj.x * 0.5 + cx * 0.5
+				top_obj.y               = top_obj.y * 0.5 + cy * 0.5
+				top_obj.last_seen_frame = self.frame_index
+			else:
+				# 若当前没有同位活跃滑条，兜底建轨（防极端漏检缩圈）
+				if any( math.hypot( cx - s.x, cy - s.y ) <= thresh for s in self.sliders ): continue
+				tr            = C_TrackedCircle( self._new_id(), cx, cy, self.current_time, self.frame_index )
+				tr.start_time = self.current_time + self.estimated_preempt_ms
+				self.circles.append( tr )
+
+	def _update_sliders( self, pred: C_PredictedFrame, dt_ms: float ):
 		used_tracks: set[ int ] = set()
 		match_thresh            = self.circle_radius_logic * 1.6
+		circle_centers          = [ self.to_logic( c.screen_center_position ) for c in pred.circles ]
+		ball_centers            = [ self.to_logic( b.screen_center_position ) for b in pred.slider_balls ]
 
-		for si, p_slider in enumerate( pred.sliders ):
+		for p_slider in pred.sliders:
 			if len( p_slider.keypoints ) < 2: continue
 			path_logic = [ self.to_logic( pt ) for pt in p_slider.keypoints ]
+			h_new      = path_logic[ 0 ]
+			t_new      = path_logic[ -1 ]
+			new_len    = C_TrackedSlider.polyline_length( path_logic )
 
-			head_anchor: tuple[ float, float ] | None = None
-			if si in slider_head_map:
-				ci, is_flipped = slider_head_map[ si ]
-				if is_flipped:
-					path_logic.reverse()
-				head_anchor = self.to_logic( pred.circles[ ci ].screen_center_position )
-
-			h_new = path_logic[ 0 ]
-			t_new = path_logic[ -1 ]
+			has_head_circle = any(
+				min( math.hypot( h_new[ 0 ] - cx, h_new[ 1 ] - cy ), math.hypot( t_new[ 0 ] - cx, t_new[ 1 ] - cy ) ) <= self.circle_radius_logic * 0.85
+				for cx, cy in circle_centers
+			)
+			has_ball_near = any(
+				min( math.hypot( bx - pt[ 0 ], by - pt[ 1 ] ) for pt in path_logic ) <= self.circle_radius_logic * 1.6
+				for bx, by in ball_centers
+			)
 
 			best_track: C_TrackedSlider | None = None
 			best_dist                          = match_thresh
 			for tr in self.sliders:
 				if tr.track_id in used_tracks: continue
+				if tr.head_hit:
+					# 蛇形缩回中的旧滑条不会突然变长，且丢球后带未击打圆圈的滑条必为新滑条
+					if new_len > tr.visible_length * 1.5 + 30.0: continue
+					if tr.ball_seen_frame >= 0 and not has_ball_near and has_head_circle: continue
+
 				d = min(
 					math.hypot( h_new[ 0 ] - tr.x, h_new[ 1 ] - tr.y ),
 					math.hypot( t_new[ 0 ] - tr.endpoint_pos[ 0 ], t_new[ 1 ] - tr.endpoint_pos[ 1 ] ),
@@ -256,41 +381,27 @@ class C_GameplayTracker:
 
 			if best_track is not None:
 				used_tracks.add( best_track.track_id )
-				if not best_track.head_hit and head_anchor is None:
+				if not best_track.head_hit:
 					if math.hypot( t_new[ 0 ] - best_track.x, t_new[ 1 ] - best_track.y ) < math.hypot( h_new[ 0 ] - best_track.x, h_new[ 1 ] - best_track.y ):
 						path_logic.reverse()
-
 				best_track.last_seen_frame = self.frame_index
-				if head_anchor is not None:
-					best_track.head_seen_frame = self.frame_index
-				best_track.update_path( path_logic, head_anchor )
+				best_track.update_path( path_logic )
 			else:
-				anchor_pos = head_anchor if head_anchor is not None else h_new
-				promoted   = self._pop_circle_near( anchor_pos, self.circle_radius_logic * 0.85 )
-				tid        = promoted.track_id if promoted is not None else self._new_id()
-				tr         = C_TrackedSlider( tid, path_logic, promoted.created_time if promoted else self.current_time, self.frame_index, head_anchor )
+				promoted, is_flipped = self._pop_latest_circle_for_slider( h_new, t_new )
+				if is_flipped:
+					path_logic.reverse()
+				anchor = (promoted.x, promoted.y) if promoted is not None else path_logic[ 0 ]
+				tid    = promoted.track_id if promoted is not None else self._new_id()
+				tr     = C_TrackedSlider( tid, path_logic, promoted.created_time if promoted else self.current_time, self.frame_index, anchor )
 				if promoted is not None:
 					tr.start_time         = promoted.start_time
 					tr.approach_scale     = promoted.approach_scale
 					tr.last_approach_time = promoted.last_approach_time
 					tr.approach_samples   = promoted.approach_samples
-					tr.head_seen_frame    = self.frame_index
 				else:
 					tr.start_time = self.current_time + self.estimated_preempt_ms
 				self.sliders.append( tr )
 				used_tracks.add( tr.track_id )
-
-		# 按下上升沿或按住期间滑条头消失时，立即确认 head_hit，不等 slider_ball 出现
-		just_pressed = self.button_held and not prev_held
-		head_hit_r   = self.circle_radius_logic * 1.15
-		for tr in self.sliders:
-			if tr.head_hit: continue
-			in_head = math.hypot( self.cursor_logic[ 0 ] - tr.x, self.cursor_logic[ 1 ] - tr.y ) <= head_hit_r
-			t_rem   = tr.start_time - self.current_time
-			if just_pressed and in_head and t_rem <= 150.0:
-				tr.mark_head_hit( self.current_time )
-			elif self.button_held and in_head and tr.head_seen_frame < self.frame_index and t_rem <= 50.0:
-				tr.mark_head_hit( self.current_time )
 
 		# 关联折返箭头
 		rep_thresh = self.circle_radius_logic * 1.2
@@ -305,7 +416,7 @@ class C_GameplayTracker:
 					tr.has_reverse_arrow = True
 					break
 
-		# 关联滑条球（允许在 pred.sliders 偶发漏检时直接用滑条球续命）
+		# 关联滑条球（记录 ball_seen_frame 主导滑行期生命周期）
 		ball_thresh = self.circle_radius_logic * 1.6
 		for ball in pred.slider_balls:
 			b_logic    = self.to_logic( ball.screen_center_position )
@@ -320,43 +431,31 @@ class C_GameplayTracker:
 					best_track = tr
 			if best_track is not None:
 				best_track.last_seen_frame = self.frame_index
+				best_track.ball_seen_frame = self.frame_index
 				best_track.update_ball( b_logic, self.current_time, dt_ms, self.cursor_logic, self.button_held, self.circle_radius_logic )
 
-	def _update_circles( self, pred_circles: list[ C_PredCircle ] ):
-		used_tracks: set[ int ] = set()
-		match_thresh            = self.circle_radius_logic * 0.8
+	def _pop_latest_circle_for_slider(
+		self,
+		h_new: tuple[ float, float ],
+		t_new: tuple[ float, float ],
+	) -> tuple[ C_TrackedCircle | None, bool ]:
+		thresh = self.circle_radius_logic * 0.85
+		cands: list[ tuple[ int, bool, C_TrackedCircle ] ] = [ ]
 
-		for p_circle in pred_circles:
-			cx, cy = self.to_logic( p_circle.screen_center_position )
+		for i, c in enumerate( self.circles ):
+			dh = math.hypot( h_new[ 0 ] - c.x, h_new[ 1 ] - c.y )
+			dt = math.hypot( t_new[ 0 ] - c.x, t_new[ 1 ] - c.y )
+			if min( dh, dt ) <= thresh:
+				cands.append( (i, dt < dh, c) )
 
-			# 若刚好压在已有未击打滑条的头上，同步锚定并刷新其 head_seen_frame，不新建独立圆圈
-			attached_slider = next( (s for s in self.sliders if (not s.head_hit) and math.hypot( cx - s.x, cy - s.y ) <= match_thresh), None )
-			if attached_slider is not None:
-				attached_slider.x               = cx
-				attached_slider.y               = cy
-				attached_slider.head_seen_frame = self.frame_index
-				attached_slider.last_seen_frame = self.frame_index
-				continue
+		if not cands: return None, False
 
-			best_track: C_TrackedCircle | None = None
-			best_dist                          = match_thresh
-			for tr in self.circles:
-				if tr.track_id in used_tracks: continue
-				d = math.hypot( cx - tr.x, cy - tr.y )
-				if d <= best_dist:
-					best_dist  = d
-					best_track = tr
+		# 选最晚（start_time 最大）的候选轨迹；若它已临近点击（scale < 1.5），视为前方叠音圆圈不抢占
+		idx, is_flipped, best = max( cands, key = lambda item: item[ 2 ].start_time )
+		if best.approach_scale is not None and best.approach_scale < 1.5 and (best.start_time - self.current_time) < 150.0:
+			return None, False
 
-			if best_track is not None:
-				used_tracks.add( best_track.track_id )
-				best_track.x               = best_track.x * 0.5 + cx * 0.5
-				best_track.y               = best_track.y * 0.5 + cy * 0.5
-				best_track.last_seen_frame = self.frame_index
-			else:
-				tr            = C_TrackedCircle( self._new_id(), cx, cy, self.current_time, self.frame_index )
-				tr.start_time = self.current_time + self.estimated_preempt_ms
-				self.circles.append( tr )
-				used_tracks.add( tr.track_id )
+		return self.circles.pop( idx ), is_flipped
 
 	def _update_spinner( self, pred: C_PredictedFrame, prev_cursor: tuple[ float, float ], prev_held: bool ):
 		if pred.spinners:
@@ -383,92 +482,38 @@ class C_GameplayTracker:
 				self.spinner.y               = sy
 				self.spinner.last_seen_frame = self.frame_index
 
-	def _update_approach_circles( self, pred: C_PredictedFrame ):
-		candidates: list[ C_TrackedElement ] = [
-			*self.circles,
-			*(s for s in self.sliders if not s.head_hit),
-		]
-		if not candidates or not pred.approach_circles: return
-
-		w, h       = float( pred.image_width ), float( pred.image_height )
-		margin     = 3.0
-		pairs: list[ tuple[ float, int, int, float ] ] = [ ]
-
-		for ai, ac in enumerate( pred.approach_circles ):
-			x1, y1, x2, y2 = ac.screen_box
-			for ci, obj in enumerate( candidates ):
-				sx, sy = self.to_screen( obj.position )
-				if not (x1 <= sx <= x2 and y1 <= sy <= y2): continue
-
-				# 仅使用未贴屏幕边缘的边计算真实无裁切半径与同心误差
-				dists = [ ]
-				if x1 > margin:     dists.append( sx - x1 )
-				if x2 < w - margin: dists.append( x2 - sx )
-				if y1 > margin:     dists.append( sy - y1 )
-				if y2 < h - margin: dists.append( y2 - sy )
-
-				est_r = float( np.mean( dists ) ) if dists else ac.radius
-				err   = max( abs( d - est_r ) for d in dists ) if len( dists ) >= 2 else 0.0
-				if est_r >= self.circle_radius_px * 0.85 and err <= self.circle_radius_px * 0.45:
-					pairs.append( (err, ai, ci, est_r) )
-
-		pairs.sort( key = lambda item: item[ 0 ] )
-		used_ac: set[ int ]  = set()
-		used_obj: set[ int ] = set()
-		rate_updated         = False
-
-		for _, ai, ci, est_r in pairs:
-			if ai in used_ac or ci in used_obj: continue
-			used_ac.add( ai )
-			used_obj.add( ci )
-
-			obj   = candidates[ ci ]
-			scale = max( 1.0, est_r / self.circle_radius_px )
-			obj.add_approach_sample( self.current_time, scale, self.shrink_rate )
-
-			fitted = obj.fit_shrink_rate()
-			if fitted is not None:
-				self._shrink_rates.append( fitted )
-				self.shrink_rate = float( np.median( self._shrink_rates ) )
-				rate_updated     = True
-
-		if rate_updated:
-			for obj in candidates:
-				obj.recompute_start_time( self.shrink_rate )
-
 	def _prune_expired( self ):
-		cutoff       = self.frame_index - self.max_missed_frames
-		self.circles = [ c for c in self.circles if c.last_seen_frame >= cutoff ]
-		self.sliders = [ s for s in self.sliders if s.last_seen_frame >= cutoff ]
+		cutoff = self.frame_index - self.max_missed_frames
+
+		def keep_unhit( tr: C_TrackedElement ) -> bool:
+			if self.current_time > tr.start_time + 180.0: return False
+			if tr.last_seen_frame >= cutoff: return True
+			return tr.approach_scale is not None and tr.approach_scale <= 1.8 and self.current_time <= tr.start_time + 160.0
+
+		def keep_slider( tr: C_TrackedSlider ) -> bool:
+			if not tr.head_hit: return keep_unhit( tr )
+			if tr.ball_seen_frame >= 0:
+				return self.frame_index - tr.ball_seen_frame <= self.max_missed_frames + 1
+			return tr.last_seen_frame >= cutoff and self.current_time <= tr.start_time + 220.0
+
+		self.circles = [ c for c in self.circles if keep_unhit( c ) ]
+		self.sliders = [ s for s in self.sliders if keep_slider( s ) ]
+
 		if self.spinner is not None and self.spinner.last_seen_frame < cutoff:
 			self.spinner = None
 
 	def _select_focus( self ) -> C_TrackedElement | None:
-		# 滑条滑行中或转盘展开中始终保持焦点，直到结束
 		active_hold: C_TrackedElement | None = next( (s for s in self.sliders if s.head_hit), None )
 		if active_hold is None and self.spinner is not None and self.spinner.is_expanded:
 			active_hold = self.spinner
 		if active_hold is not None:
 			return active_hold
 
-		all_objs: list[ C_TrackedElement ] = [
-			*self.circles,
-			*(s for s in self.sliders if not s.head_hit),
-		]
+		all_objs: list[ C_TrackedElement ] = self._unhit_tracks()
 		if self.spinner is not None:
 			all_objs.append( self.spinner )
 		if not all_objs: return None
 		return min( all_objs, key = lambda o: o.start_time )
-
-	def _pop_circle_near( self, pos_logic: tuple[ float, float ], thresh: float ) -> C_TrackedCircle | None:
-		best_idx  = -1
-		best_dist = thresh
-		for i, c in enumerate( self.circles ):
-			d = math.hypot( pos_logic[ 0 ] - c.x, pos_logic[ 1 ] - c.y )
-			if d <= best_dist:
-				best_dist = d
-				best_idx  = i
-		return self.circles.pop( best_idx ) if best_idx >= 0 else None
 
 	@staticmethod
 	def _default_playfield_rect( width: int, height: int ) -> tuple[ float, float, float, float ]:

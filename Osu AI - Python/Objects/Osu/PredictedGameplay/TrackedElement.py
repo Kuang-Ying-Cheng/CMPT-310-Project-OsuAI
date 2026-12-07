@@ -21,15 +21,15 @@ class E_TrackedKind( StrEnum ):
 class C_TrackedElement( ABC ):
 
 	def __init__( self, track_id: int, kind: E_TrackedKind, x: float, y: float, created_time: float, last_seen_frame: int ):
-		self.track_id        = track_id
-		self.kind            = kind
-		self.x               = x
-		self.y               = y
-		self.created_time    = created_time
-		self.last_seen_frame = last_seen_frame
-		self.start_time      = created_time + 750.0
-		self.approach_scale: float | None                   = None
-		self.last_approach_time: float | None               = None
+		self.track_id                                        = track_id
+		self.kind                                            = kind
+		self.x                                               = x
+		self.y                                               = y
+		self.created_time                                    = created_time
+		self.last_seen_frame                                 = last_seen_frame
+		self.start_time                                      = created_time + 750.0
+		self.approach_scale: float | None                    = None
+		self.last_approach_time: float | None                = None
 		self.approach_samples: list[ tuple[ float, float ] ] = [ ]
 
 	@property
@@ -46,6 +46,11 @@ class C_TrackedElement( ABC ):
 
 	@property
 	def spans( self ) -> int: return 1
+
+	def predict_approach_scale( self, time_ms: float, shrink_rate: float ) -> float:
+		if self.approach_scale is not None and self.last_approach_time is not None:
+			return max( 1.0, self.approach_scale - shrink_rate * max( 0.0, time_ms - self.last_approach_time ) )
+		return 1.0 + max( 0.0, self.start_time - time_ms ) * shrink_rate
 
 	def add_approach_sample( self, time_ms: float, scale: float, shrink_rate: float ):
 		self.approach_scale     = scale
@@ -97,17 +102,17 @@ class C_TrackedSlider( C_TrackedElement ):
 		hx, hy = head_anchor if head_anchor is not None else path_logic[ 0 ]
 		super().__init__( track_id, E_TrackedKind.slider, hx, hy, created_time, last_seen_frame )
 
-		self.path_logic        = path_logic
-		self.full_path_logic   = list( path_logic )
-		self.head_seen_frame   = last_seen_frame if head_anchor is not None else -1
-		self.head_hit          = False
-		self.ball_pos          = (hx, hy)
-		self.ball_progress     = 0.0
-		self.completed_spans   = 0
-		self._spans            = 1
-		self.has_reverse_arrow = False
-		self.tracked_ms        = 0.0
-		self.span_duration_ms  = 500.0
+		self.path_logic                                   = path_logic
+		self.full_path_logic                              = list( path_logic )
+		self.head_hit                                     = False
+		self.ball_seen_frame                              = -1
+		self.ball_pos                                     = (hx, hy)
+		self.ball_progress                                = 0.0
+		self.completed_spans                              = 0
+		self._spans                                       = 1
+		self.has_reverse_arrow                            = False
+		self.tracked_ms                                   = 0.0
+		self.span_duration_ms                             = 500.0
 		self._ball_samples: list[ tuple[ float, float ] ] = [ ]
 
 	@property
@@ -124,20 +129,25 @@ class C_TrackedSlider( C_TrackedElement ):
 	@property
 	def estimated_duration( self ) -> float: return self.span_duration_ms * self._spans
 
+	@property
+	def visible_length( self ) -> float: return self.polyline_length( self.path_logic )
+
+	@staticmethod
+	def polyline_length( pts: list[ tuple[ float, float ] ] ) -> float:
+		if len( pts ) < 2: return 0.0
+		arr = np.asarray( pts, dtype = np.float32 )
+		return float( np.sum( np.linalg.norm( arr[ 1: ] - arr[ :-1 ], axis = 1 ) ) )
+
 	def mark_head_hit( self, time_ms: float ):
 		if self.head_hit: return
 		self.head_hit   = True
 		self.start_time = min( self.start_time, time_ms )
 		self.ball_pos   = (self.x, self.y)
 
-	def update_path( self, path_logic: list[ tuple[ float, float ] ], head_anchor: tuple[ float, float ] | None = None ):
+	def update_path( self, path_logic: list[ tuple[ float, float ] ] ):
 		self.path_logic = path_logic
 		if not self.head_hit:
 			self.full_path_logic = list( path_logic )
-			if head_anchor is not None:
-				self.x, self.y = head_anchor
-			else:
-				self.x, self.y = path_logic[ 0 ]
 
 	def update_ball( self, ball_pos: tuple[ float, float ], time_ms: float, dt_ms: float, cursor_logic: tuple[ float, float ], button_held: bool, hit_radius_logic: float ):
 		self.mark_head_hit( time_ms )
@@ -145,7 +155,6 @@ class C_TrackedSlider( C_TrackedElement ):
 		self.ball_pos = ball_pos
 		path_p        = self._project_progress( ball_pos )
 
-		# 检测折返（到达端点并反向移动）
 		if self.has_reverse_arrow:
 			self._spans = max( self._spans, self.completed_spans + 2 )
 			if self.completed_spans % 2 == 0 and path_p >= 0.92 and self._ball_samples and path_p < self._ball_samples[ -1 ][ 1 ]:
