@@ -35,8 +35,12 @@ namespace osu.Game.Rulesets.Osu.Mods {
         private const float osurl_cursor_speed = 1200f;
 
         public void ApplyToPlayer( Player player ) {
+            if ( player is ReplayPlayer ) return;
+
             var osuRuleset = ( DrawableOsuRuleset ) player.DrawableRuleset;
             var playfield = osuRuleset.Playfield;
+
+            double lastObjectEndTime = osuRuleset.Beatmap.HitObjects.Max( h => h.GetEndTime() );
 
             var inputHandler = new OsuAgentInputHandler {
                 GamefieldToScreenSpace = playfield.GamefieldToScreenSpace,
@@ -84,12 +88,16 @@ namespace osu.Game.Rulesets.Osu.Mods {
 
                     float[] osurlObs = buildOsuRlObs( osuRuleset, inputHandler.CursorGamefieldPosition, buttonHeld, clockTime, sliderTrackedMs );
 
+                    bool passedAndFinished = player.GameplayState.HasPassed
+                                             && player.DimmableStoryboard.HasStoryboardEnded.Value
+                                             && clockTime >= lastObjectEndTime + Player.RESULTS_DISPLAY_DELAY;
+
                     var data = new Dictionary<string, object?> {
                         [ "step_index" ] = stepIndex,
                         [ "gameplay_time" ] = gameplayTime,
                         [ "frame_stable_time" ] = clockTime,
                         [ "rate" ] = osuRuleset.FrameStableClock.Rate,
-                        [ "done" ] = player.GameplayState.HasPassed || player.GameplayState.HasFailed,
+                        [ "done" ] = passedAndFinished || player.GameplayState.HasFailed,
                         [ "passed" ] = player.GameplayState.HasPassed,
                         [ "failed" ] = player.GameplayState.HasFailed,
                         [ "score" ] = new Dictionary<string, object?> {

@@ -14,26 +14,28 @@ namespace osu.Game.Rulesets.Osu.Configuration
         {
         }
 
-        protected override void InitialiseDefaults()
-        {
+        protected override void InitialiseDefaults() {
             base.InitialiseDefaults();
-            SetDefault(OsuRulesetSetting.SnakingInSliders, true);
-            SetDefault(OsuRulesetSetting.SnakingOutSliders, true);
-            SetDefault(OsuRulesetSetting.HitAnimations, true);
-            SetDefault(OsuRulesetSetting.ShowCursorTrail, true);
-            SetDefault(OsuRulesetSetting.ShowCursorRipples, false);
-            SetDefault(OsuRulesetSetting.PlayfieldBorderStyle, PlayfieldBorderStyle.None);
+            SetDefault( OsuRulesetSetting.SnakingInSliders, true );
+            SetDefault( OsuRulesetSetting.SnakingOutSliders, true );
+            SetDefault( OsuRulesetSetting.HitAnimations, true );
+            SetDefault( OsuRulesetSetting.ShowCursorTrail, true );
+            SetDefault( OsuRulesetSetting.ShowCursorRipples, false );
+            SetDefault( OsuRulesetSetting.PlayfieldBorderStyle, PlayfieldBorderStyle.None );
 
-            SetDefault(OsuRulesetSetting.ReplayClickMarkersEnabled, false);
-            SetDefault(OsuRulesetSetting.ReplayFrameMarkersEnabled, false);
-            SetDefault(OsuRulesetSetting.ReplayCursorPathEnabled, false);
-            SetDefault(OsuRulesetSetting.ReplayCursorHideEnabled, false);
-            SetDefault(OsuRulesetSetting.ReplayAnalysisDisplayLength, 800);
+            SetDefault( OsuRulesetSetting.ReplayClickMarkersEnabled, false );
+            SetDefault( OsuRulesetSetting.ReplayFrameMarkersEnabled, false );
+            SetDefault( OsuRulesetSetting.ReplayCursorPathEnabled, false );
+            SetDefault( OsuRulesetSetting.ReplayCursorHideEnabled, false );
+            SetDefault( OsuRulesetSetting.ReplayAnalysisDisplayLength, 800 );
+
+            SetDefault( OsuRulesetSetting.RecordReplays, false );
+            SetDefault( OsuRulesetSetting.RecordReplayFps, 60, 1, 240 );
+            SetDefault( OsuRulesetSetting.RecordReplayExportState, true );
         }
     }
 
-    public enum OsuRulesetSetting
-    {
+    public enum OsuRulesetSetting {
         SnakingInSliders,
         SnakingOutSliders,
         HitAnimations,
@@ -47,5 +49,10 @@ namespace osu.Game.Rulesets.Osu.Configuration
         ReplayCursorPathEnabled,
         ReplayCursorHideEnabled,
         ReplayAnalysisDisplayLength,
+
+        // Replay Recording
+        RecordReplays,
+        RecordReplayFps,
+        RecordReplayExportState,
     }
 }

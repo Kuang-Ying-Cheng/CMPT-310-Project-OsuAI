@@ -39,16 +39,14 @@ namespace osu.Game.Rulesets.Osu.Mods
         [SettingSource("Export Frame State", "Exports per-frame object and cursor states to a .jsonl file.")]
         public BindableBool ExportState { get; } = new BindableBool(true);
 
-        public void ApplyToPlayer(Player player)
-        {
+        public void ApplyToPlayer( Player player ) {
             player.EnableVideoRecording(
                 TargetFps.Value,
-                stateCollector: ExportState.Value ? (frameIndex, time) => collectFrameState(player, frameIndex, time) : null
+                stateCollector: ExportState.Value ? ( frameIndex, time ) => CollectFrameState( player, frameIndex, time ) : null
             );
         }
 
-        private static Dictionary<string, object?> collectFrameState(Player player, int frameIndex, double gameplayTime)
-        {
+        public static Dictionary<string, object?> CollectFrameState( Player player, int frameIndex, double gameplayTime ) {
             var osuRuleset = ( DrawableOsuRuleset )player.DrawableRuleset;
             OsuPlayfield playfield = osuRuleset.Playfield;
 

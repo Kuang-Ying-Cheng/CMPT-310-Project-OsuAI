@@ -884,22 +884,16 @@ namespace osu.Game.Screens.Play
         /// A final display will only occur once all work is completed in <see cref="PrepareScoreForResultsAsync"/>. This means that even after calling this method, the results screen will never be shown until <see cref="JudgementProcessor.HasCompleted">ScoreProcessor.HasCompleted</see> becomes <see langword="true"/>.
         /// </remarks>
         /// <param name="withDelay">Whether a minimum delay (<see cref="RESULTS_DISPLAY_DELAY"/>) should be added before the screen is displayed.</param>
-        private void progressToResults(bool withDelay)
-        {
-            agentController?.StopSession();
-
-            if (!Configuration.ShowResults)
+        private void progressToResults( bool withDelay ) {
+            if ( !Configuration.ShowResults )
                 return;
 
-            // Setting this early in the process means that even if something were to go wrong in the order of events following, there
-            // is no chance that a user could return to the (already completed) Player instance from a child screen.
             ValidForResume = false;
 
             double delay = withDelay ? RESULTS_DISPLAY_DELAY : 0;
 
             resultsDisplayDelegate?.Cancel();
-            resultsDisplayDelegate = new ScheduledDelegate(() =>
-            {
+            resultsDisplayDelegate = new ScheduledDelegate( () => {
                 if (prepareScoreForDisplayTask == null)
                 {
                     // Try importing score since the task hasn't been invoked yet.
@@ -907,8 +901,11 @@ namespace osu.Game.Screens.Play
                     return;
                 }
 
-                if (!prepareScoreForDisplayTask.IsCompleted)
+                if ( !prepareScoreForDisplayTask.IsCompleted )
                     // If the asynchronous preparation has not completed, keep repeating this delegate.
+                    return;
+
+                if ( agentController is { IsStopped: false } )
                     return;
 
                 resultsDisplayDelegate?.Cancel();
@@ -919,16 +916,16 @@ namespace osu.Game.Screens.Play
                     return;
                 }
 
-                if (!this.IsCurrentScreen())
-                    // This player instance may already be in the process of exiting.
+                if ( !this.IsCurrentScreen() )
                     return;
 
                 videoRecorder?.StopRecording();
+                agentController?.StopSession();
                 OnShowingResults?.Invoke();
-                this.Push(CreateResults(prepareScoreForDisplayTask.GetResultSafely()));
-            }, Time.Current + delay, 50);
+                this.Push( CreateResults( prepareScoreForDisplayTask.GetResultSafely() ) );
+            }, Time.Current + delay, 50 );
 
-            Scheduler.Add(resultsDisplayDelegate);
+            Scheduler.Add( resultsDisplayDelegate );
         }
 
         /// <summary>

@@ -1,4 +1,4 @@
-﻿// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
+// Copyright (c) ppy Pty Ltd <contact@ppy.sh>. Licensed under the MIT Licence.
 // See the LICENCE file in the repository root for full licence text.
 
 using System;
@@ -42,18 +42,27 @@ namespace osu.Game.Rulesets.Osu.UI
         [BackgroundDependencyLoader]
         private void load(ReplayPlayer? replayPlayer)
         {
-            if (replayPlayer != null)
-            {
+            if ( replayPlayer != null ) {
                 ReplayAnalysisOverlay analysisOverlay;
-                PlayfieldAdjustmentContainer.Add(analysisOverlay = new ReplayAnalysisOverlay(replayPlayer.Score.Replay));
-                Overlays.Add(analysisOverlay.CreateProxy().With(p => p.Depth = float.NegativeInfinity));
-                replayPlayer.AddSettings(new ReplayAnalysisSettings(Config));
+                PlayfieldAdjustmentContainer.Add( analysisOverlay = new ReplayAnalysisOverlay( replayPlayer.Score.Replay ) );
+                Overlays.Add( analysisOverlay.CreateProxy().With( p => p.Depth = float.NegativeInfinity ) );
+                replayPlayer.AddSettings( new ReplayAnalysisSettings( Config ) );
 
-                cursorHideEnabled = Config.GetBindable<bool>(OsuRulesetSetting.ReplayCursorHideEnabled);
+                cursorHideEnabled = Config.GetBindable<bool>( OsuRulesetSetting.ReplayCursorHideEnabled );
 
                 // I have little faith in this working (other things touch cursor visibility) but haven't broken it yet.
                 // Let's wait for someone to report an issue before spending too much time on it.
-                cursorHideEnabled.BindValueChanged(enabled => Playfield.Cursor.FadeTo(enabled.NewValue ? 0 : 1), true);
+                cursorHideEnabled.BindValueChanged( enabled => Playfield.Cursor.FadeTo( enabled.NewValue ? 0 : 1 ), true );
+
+                if ( Config.Get<bool>( OsuRulesetSetting.RecordReplays ) ) {
+                    int fps = Config.Get<int>( OsuRulesetSetting.RecordReplayFps );
+                    bool exportState = Config.Get<bool>( OsuRulesetSetting.RecordReplayExportState );
+
+                    replayPlayer.EnableVideoRecording(
+                        fps,
+                        stateCollector: exportState ? ( frameIndex, time ) => OsuModRecorder.CollectFrameState( replayPlayer, frameIndex, time ) : null
+                    );
+                }
             }
         }
 

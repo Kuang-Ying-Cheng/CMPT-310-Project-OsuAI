@@ -44,6 +44,8 @@ namespace osu.Game.Screens.Play {
         private bool nextCaptureImage = true;
         private bool nextIncludeObjects;
         private volatile bool stopped;
+
+        public bool IsStopped => stopped;
         private volatile bool clientConnected;
         private volatile JObject? pendingAction;
 
