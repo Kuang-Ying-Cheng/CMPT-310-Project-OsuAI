@@ -8,7 +8,7 @@ The system provides:
 3. **Approach-Circle-Driven State Tracking**: Tracks detected objects across frames in 3D `(x, y, scale)` space, handles stacked notes, estimates approach rate (`TimePreempt`) and slider progress online, and outputs 19-dimensional observations.
 4. **Lock-Step Live Gameplay Control**: Connects Python to the modified osu!lazer client over local TCP so either a rule-based baseline (`C_ScriptedPolicy`) or an external RL policy can play real beatmaps frame-by-frame.
 
-> **Note on Player RL Policy**: The PPO player policy (`model.zip`, 19-dim `mixed-v3` observation / 3-dim continuous action) used in `gameplay_test` is trained by an **external project** (`osuRL`), not implemented in this repository. This project focuses on the osu!lazer environment instrumentation, visual recognition, state tracking, and live control bridge.
+> **Note on Player RL Policy**: The PPO player policy (`model.zip`, 19-dim `bladee_path_tracking_v1` observation / 3-dim continuous action) used in `gameplay_test` is trained by an **external project** (`osuRL`), not implemented in this repository. This project focuses on the osu!lazer environment instrumentation, visual recognition, state tracking, and live control bridge.
 
 ---
 
@@ -19,7 +19,7 @@ The system provides:
 - **.NET SDK**: Version matching `osu-2026.1005.0-lazer-ai/global.json` (for building osu!lazer).
 - **FFmpeg**: Must be installed and available in system `PATH` (used by both the C# recorder and Python video/audio tools).
 - **Python**: `3.12`.
-- **GPU (Recommended)**: CUDA or ROCm GPU for YOLO training and real-time inference.
+- **GPU (Recommended)**: CUDA or ROCm GPU for YOLO training and real-time inference. (Current model is trained in ROCm environment. )
 
 ### Python Dependencies
 
@@ -30,6 +30,8 @@ pip install -r requirements.txt
 ```
 
 Core packages: `numpy`, `opencv-python`, `torch`, `torchvision`, `ultralytics`, `stable-baselines3`, `gymnasium`.
+
+ROCm users need manual install of ROCm `torch` and `torchvision`.
 
 ---
 
@@ -60,6 +62,8 @@ Two recording workflows are supported (both use deterministic clock stepping and
   1. Play normally with the setting **`Record Replays` disabled** so your replay is saved.
   2. Open **Settings -> Rulesets -> osu!** and enable **`Record Replays`**, **`Export Replay Frame State`**, and set **`Record Replay FPS`**.
   3. Watch any saved replay from the local leaderboard or results screen to automatically export its `.mp4` and `.jsonl`.
+
+Disable any fps limitation for fast recording.
 
 ---
 
